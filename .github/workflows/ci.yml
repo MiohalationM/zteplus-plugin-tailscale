@@ -23,9 +23,9 @@ jobs:
       - name: Check shell and web scripts
         run: |
           for s in bin/*.sh scripts/*.sh; do
-            [ -f "$s" ] && sh -n "$s"
+            if [ -f "$s" ]; then sh -n "$s"; fi
           done
           bash -n pack.sh verify.sh
           for js in cmd/*/web/*.js *.test.js; do
-            [ -f "$js" ] && node --check "$js"
+            if [ -f "$js" ]; then node --check "$js"; fi
           done
