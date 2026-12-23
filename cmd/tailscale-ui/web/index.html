@@ -1,0 +1,224 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Tailscale 异地组网</title>
+  <link rel="stylesheet" href="/api/v1/rpkg-sdk/theme.css">
+  <link rel="stylesheet" href="style.css">
+  <script src="/api/v1/rpkg-sdk/bridge.js" defer></script>
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <main class="stack ts-root">
+    <!-- 顶部连接状态卡 -->
+    <section class="card">
+      <div class="card-head ts-head">
+        <div>
+          <div class="row wrap ts-title-row">
+            <h1>Tailscale 异地组网</h1>
+            <span id="state-badge" class="badge muted">读取中</span>
+            <span id="tun-badge" class="badge blue" hidden>TUN</span>
+          </div>
+          <p class="muted">免公网 IP 零配置连回家访问局域网设备，不破坏原厂 FFE 硬件加速。</p>
+        </div>
+        <div class="row wrap ts-actions">
+          <button id="btn-primary-action" class="btn primary" type="button">扫码登录</button>
+          <button id="btn-logout" class="btn ghost" type="button" hidden>退出登录</button>
+          <button id="btn-refresh" class="btn" type="button">刷新</button>
+        </div>
+      </div>
+
+      <div class="metrics ts-metrics">
+        <div class="metric">
+          <small>路由器 Tailscale IP</small>
+          <strong id="metric-ip" class="mono ts-metric-val">-</strong>
+        </div>
+        <div class="metric">
+          <small>Tailnet 网络</small>
+          <strong id="metric-tailnet" class="ts-metric-val">-</strong>
+        </div>
+        <div class="metric">
+          <small>DERP 中继</small>
+          <strong id="metric-relay" class="ts-metric-val">-</strong>
+        </div>
+        <div class="metric">
+          <small>在线节点</small>
+          <strong id="metric-peers" class="ts-metric-val">0 / 0</strong>
+        </div>
+      </div>
+
+      <div id="health-box" class="hint amber ts-mt" hidden></div>
+    </section>
+
+    <div id="notice" class="hint ts-notice" hidden></div>
+
+    <!-- 扫码登录卡片（未登录或处于 NeedsLogin 时自动展开） -->
+    <section id="login-card" class="card" hidden>
+      <div class="card-head ts-head">
+        <div>
+          <h2>绑定 Tailscale 账号</h2>
+          <p class="muted">打开手机相机或扫码工具扫描下方二维码，登录并确认将此路由器加入您的 Tailnet。</p>
+        </div>
+        <span id="login-state-badge" class="badge amber">等待扫码登录</span>
+      </div>
+
+      <div id="qr-panel" class="inset ts-qr-panel">
+        <div class="ts-qr-frame">
+          <img id="qr-img" alt="Tailscale 设备绑定二维码" hidden>
+          <div id="qr-placeholder" class="ts-qr-placeholder muted">点击「获取绑定二维码」生成登录链接</div>
+        </div>
+        <div class="stack ts-qr-info">
+          <p id="login-hint" class="muted">扫码或打开绑定链接即可将路由器加入您的 Tailnet。</p>
+          <div id="auth-url-box" class="inset mono ts-url-box" hidden></div>
+          <div class="row wrap">
+            <button id="btn-fetch-qr" class="btn primary" type="button">获取绑定二维码</button>
+            <a id="btn-open-auth" class="btn" href="#" target="_blank" rel="noopener noreferrer" hidden>打开绑定页</a>
+            <button id="btn-copy-auth" class="btn" type="button" hidden>复制链接</button>
+          </div>
+        </div>
+      </div>
+
+      <details id="advanced-login" class="inset ts-details ts-mt">
+        <summary>使用 Auth Key 或自定义 Headscale 服务器登录</summary>
+        <form id="authkey-form" class="stack ts-details-body" autocomplete="off">
+          <div class="ts-grid-2">
+            <label>
+              <span>Auth Key（一次性或可重用密钥，仅用于本次登录、不落盘）</span>
+              <input id="login-auth-key" type="password" placeholder="tskey-auth-..." autocomplete="off" spellcheck="false">
+            </label>
+            <label>
+              <span>自定义控制服务器（Headscale，留空使用官方）</span>
+              <input id="login-control-url" type="url" placeholder="https://headscale.example.com" spellcheck="false">
+            </label>
+          </div>
+          <div class="row wrap between">
+            <span class="muted">使用 Headscale 时可留空 Auth Key，点击下方按钮仍会生成交互式绑定链接。</span>
+            <button id="btn-authkey-submit" class="btn primary" type="submit">提交登录</button>
+          </div>
+        </form>
+      </details>
+    </section>
+
+    <!-- 子网路由与网络设置卡 -->
+    <section class="card">
+      <div class="card-head ts-head">
+        <div>
+          <h2>子网路由与网络设置</h2>
+          <p class="muted">保存后立即生效，自动同步至路由器组网服务。</p>
+        </div>
+        <span id="lan-cidr-badge" class="badge muted mono">192.168.5.0/24</span>
+      </div>
+
+      <form id="settings-form" class="stack ts-form">
+        <div class="stack ts-switch-list">
+          <label class="row between ts-switch-item">
+            <div>
+              <strong id="lan-toggle-title">广播家里局域网（192.168.5.0/24）</strong>
+              <p class="muted">开启后可在外访问 NAS、摄像头与路由管理页。开启后记得在 Tailscale 管理控制台批准子网路由。</p>
+            </div>
+            <input id="opt-advertise-lan" class="toggle" type="checkbox">
+          </label>
+
+          <label class="row between ts-switch-item">
+            <div>
+              <strong>允许作为出口节点（Exit Node）</strong>
+              <p class="muted">广播 0.0.0.0/0 与 ::/0，手机在外可将全部流量经由家庭宽带安全出口。需在控制台批准。</p>
+            </div>
+            <input id="opt-advertise-exit" class="toggle" type="checkbox">
+          </label>
+
+          <label class="row between ts-switch-item">
+            <div>
+              <strong>接受其他节点路由</strong>
+              <p class="muted">允许路由器访问其他 Tailnet 节点广播的子网（如办公室或异地家庭网段）。</p>
+            </div>
+            <input id="opt-accept-routes" class="toggle" type="checkbox">
+          </label>
+
+          <label class="row between ts-switch-item">
+            <div>
+              <strong>接管路由器 DNS（不推荐）</strong>
+              <p class="muted">默认关闭，避免与 ZTEPlus 加密 DNS 发生冲突。</p>
+            </div>
+            <input id="opt-accept-dns" class="toggle" type="checkbox">
+          </label>
+        </div>
+
+        <div class="ts-grid-2">
+          <label>
+            <span>设备名称（Hostname）</span>
+            <input id="opt-hostname" type="text" maxlength="63" placeholder="zteplus-router" spellcheck="false">
+          </label>
+          <label>
+            <span>自定义控制服务器（Headscale，留空使用官方）</span>
+            <input id="opt-control-url" type="url" placeholder="https://controlplane.tailscale.com" spellcheck="false">
+          </label>
+        </div>
+
+        <label>
+          <span>网络模式</span>
+          <select id="opt-tun-mode">
+            <option value="auto">自动选择</option>
+            <option value="kernel">优先使用内核 TUN</option>
+            <option id="opt-userspace" value="userspace">用户态网络</option>
+          </select>
+          <span id="slim-tun-hint" class="muted" hidden>精简版仅支持内核 TUN，需要可用的 /dev/net/tun。用户态网络需安装完整版。</span>
+        </label>
+
+        <label>
+          <span>额外广播网段（可选，逗号或换行分隔，如 10.10.0.0/24）</span>
+          <input id="opt-extra-routes" type="text" placeholder="例如：192.168.10.0/24, 10.0.0.0/24" spellcheck="false">
+        </label>
+
+        <div class="row wrap between ts-form-foot">
+          <span id="effective-routes-text" class="muted mono">当前生效路由：-</span>
+          <button id="btn-save-settings" class="btn primary" type="submit">保存并应用</button>
+        </div>
+      </form>
+    </section>
+
+    <!-- Tailnet 节点列表卡 -->
+    <section class="card">
+      <div class="card-head ts-head">
+        <div>
+          <h2>Tailnet 节点列表</h2>
+          <p class="muted">实时展示同网设备的连接方式（P2P 直连或 DERP 中继）与累计收发流量。</p>
+        </div>
+        <span id="peers-summary-badge" class="badge muted">0 台设备</span>
+      </div>
+
+      <div id="peers-empty" class="empty">暂无同网节点。完成绑定并在其他设备登录同一账号后将自动出现。</div>
+      <div id="peers-table-wrap" class="ts-table-wrap" hidden>
+        <table class="table">
+          <thead>
+            <tr>
+              <th>设备</th>
+              <th>Tailscale IP</th>
+              <th>系统</th>
+              <th>状态</th>
+              <th>连接方式</th>
+              <th>流量（收 / 发）</th>
+            </tr>
+          </thead>
+          <tbody id="peers-tbody"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- 脱敏运行日志折叠区 -->
+    <section class="card">
+      <details id="logs-details" class="ts-details">
+        <summary>运行日志</summary>
+        <div class="stack ts-details-body">
+          <div class="row between">
+            <span class="muted">仅保留最近内存日志（已自动隐藏密钥），不写入闪存。</span>
+            <button id="btn-refresh-logs" class="btn" type="button">刷新日志</button>
+          </div>
+          <pre id="logs-pre" class="inset mono ts-logs">展开后自动读取...</pre>
+        </div>
+      </details>
+    </section>
+  </main>
+</body>
+</html>

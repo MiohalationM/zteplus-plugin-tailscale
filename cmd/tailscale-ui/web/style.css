@@ -1,0 +1,196 @@
+/* ZTEPlus Tailscale plugin styles — zero external URLs, relies solely on host theme CSS variables. */
+.ts-root {
+  gap: 14px;
+}
+
+.mono {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+.ts-head {
+  align-items: flex-start;
+  flex-wrap: wrap;
+}
+
+.ts-title-row {
+  gap: 8px;
+  margin-bottom: 4px;
+}
+
+.ts-actions {
+  flex-shrink: 0;
+}
+
+.ts-metrics {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+.ts-metric-val {
+  font-size: 16px !important;
+  line-height: 1.35 !important;
+  word-break: break-all;
+}
+
+.ts-mt {
+  margin-top: 12px;
+}
+
+.ts-notice {
+  transition: opacity .15s ease;
+}
+
+.ts-qr-panel {
+  display: grid;
+  grid-template-columns: 184px minmax(0, 1fr);
+  gap: 18px;
+  align-items: center;
+}
+
+.ts-qr-frame {
+  width: 184px;
+  height: 184px;
+  border-radius: 12px;
+  background: #ffffff;
+  border: 1px solid var(--line, #e7e9ee);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 10px;
+  overflow: hidden;
+}
+
+.ts-qr-frame img {
+  width: 100%;
+  height: 100%;
+  display: block;
+  image-rendering: pixelated;
+}
+
+.ts-qr-placeholder {
+  text-align: center;
+  font-size: 12.5px;
+  line-height: 1.45;
+  padding: 8px;
+  color: #616672;
+}
+
+.ts-qr-info {
+  gap: 12px;
+  min-width: 0;
+}
+
+.ts-url-box {
+  font-size: 12px;
+  word-break: break-all;
+  padding: 8px 10px;
+  color: var(--soft, #41444f);
+  background: var(--panel, #ffffff);
+}
+
+.ts-form {
+  gap: 14px;
+}
+
+.ts-switch-list {
+  gap: 8px;
+}
+
+.ts-switch-item {
+  flex-direction: row !important;
+  align-items: center;
+  gap: 14px;
+  padding: 11px 13px;
+  border-radius: 12px;
+  background: var(--inset, #f0f1f4);
+  border: 1px solid var(--line, #e7e9ee);
+  color: var(--text, #191b21);
+  cursor: pointer;
+}
+
+.ts-switch-item strong {
+  display: block;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--text, #191b21);
+}
+
+.ts-switch-item p {
+  margin-top: 2px;
+  font-size: 12px;
+}
+
+.ts-grid-2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.ts-form-foot {
+  padding-top: 8px;
+  border-top: 1px solid var(--line, #e7e9ee);
+  gap: 10px;
+}
+
+.ts-table-wrap {
+  width: 100%;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+.ts-peer-name {
+  font-weight: 600;
+  color: var(--text, #191b21);
+}
+
+.ts-peer-sub {
+  font-size: 11.5px;
+  color: var(--muted, #616672);
+  word-break: break-all;
+}
+
+.ts-details summary {
+  cursor: pointer;
+  font-weight: 600;
+  font-size: 13px;
+  color: var(--soft, #41444f);
+  list-style-position: inside;
+  user-select: none;
+}
+
+.ts-details-body {
+  margin-top: 12px;
+  gap: 10px;
+}
+
+.ts-logs {
+  max-height: 260px;
+  overflow: auto;
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-word;
+  margin: 0;
+}
+
+@media (max-width: 720px) {
+  .ts-metrics {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .ts-qr-panel {
+    grid-template-columns: 1fr;
+    justify-items: center;
+  }
+  .ts-qr-info {
+    width: 100%;
+  }
+  .ts-grid-2 {
+    grid-template-columns: 1fr;
+  }
+  .ts-switch-item {
+    align-items: flex-start;
+  }
+  .ts-switch-item .toggle {
+    margin-top: 2px;
+  }
+}

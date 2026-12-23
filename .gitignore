@@ -1,0 +1,5 @@
+*.rpkg
+*.xz
+*.key
+__pycache__/
+.DS_Store

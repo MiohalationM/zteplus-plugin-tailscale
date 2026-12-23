@@ -1,0 +1,37 @@
+{
+  "format": 1,
+  "id": "tailscale",
+  "name": "Tailscale 异地组网",
+  "version": "1.0.0",
+  "revision": 1,
+  "description": "免公网 IP 零配置异地组网与子网路由，原生面板一键扫码绑定，手机随时连回家访问局域网设备，不破坏原厂 FFE 硬件加速。",
+  "author": "ZTEPlus Official",
+  "arch": "arm64",
+  "kind": "service",
+  "entry": "bin/run.sh",
+  "restart": "on_failure",
+  "memory_mb": 64,
+  "cpu_affinity": "non_cpu0",
+  "privileged": true,
+  "network": {
+    "net_up": "scripts/net_up.sh",
+    "net_down": "scripts/net_down.sh"
+  },
+  "web_ui": {
+    "port": 9116,
+    "path": "/",
+    "mount": "menu",
+    "title": "Tailscale"
+  },
+  "actions": [
+    {
+      "id": "status",
+      "label": "查看组网状态",
+      "command": "scripts/status.sh",
+      "timeout_s": 10
+    }
+  ],
+  "mcp": {
+    "expose_status": true
+  }
+}
