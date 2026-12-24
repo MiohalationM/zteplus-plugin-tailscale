@@ -7,8 +7,37 @@ PKG_DIR="${RPKG_PKG_DIR:-$(CDPATH= cd -- "${SCRIPT_DIR}/.." && pwd)}"
 RUNTIME_DIR="${RPKG_RUNTIME_DIR:-/tmp/zteplus-tailscale}"
 DATA_DIR="${RPKG_DATA_DIR:-$PKG_DIR/data}"
 LAN_IP="${RPKG_LAN_IP:-192.168.5.1}"
+PORT="${RPKG_ADMIN_PORT:-9116}"
+LISTEN="127.0.0.1:${PORT}"
 
 mkdir -p "${RUNTIME_DIR}" "${DATA_DIR}"
+
+# Read optional package variant marker (data only, never sourced).
+if [ -z "${TAILSCALE_VARIANT:-}" ] && [ -f "${PKG_DIR}/bin/variant" ]; then
+  IFS= read -r pkg_var < "${PKG_DIR}/bin/variant" || pkg_var=""
+  case "${pkg_var}" in
+    slim|full) export TAILSCALE_VARIANT="${pkg_var}" ;;
+  esac
+fi
+
+# Resolve tailscale-ui controller across shared runtimes before standalone fallback.
+UI_KIND=""
+UI_BIN=""
+if [ -n "${RPKG_DEP_BIN:-}" ] && [ -x "$RPKG_DEP_BIN" ] && "$RPKG_DEP_BIN" --has tailscale-ui >/dev/null 2>&1; then
+  UI_KIND="dep"
+  UI_BIN="$RPKG_DEP_BIN"
+elif [ -n "${RPKG_BUILTIN_BOX:-}" ] && [ -x "$RPKG_BUILTIN_BOX" ] && "$RPKG_BUILTIN_BOX" --applet --has tailscale-ui >/dev/null 2>&1; then
+  UI_KIND="builtin"
+  UI_BIN="$RPKG_BUILTIN_BOX"
+elif [ -n "${RPKG_SHARED_BOX:-}" ] && [ -x "$RPKG_SHARED_BOX" ] && "$RPKG_SHARED_BOX" --has tailscale-ui >/dev/null 2>&1; then
+  UI_KIND="shared"
+  UI_BIN="$RPKG_SHARED_BOX"
+fi
+
+if [ -z "${UI_KIND}" ] && [ ! -f "${PKG_DIR}/bin/bundle.tar.xz" ] && [ ! -f "${PKG_DIR}/bin/tailscale-ui.xz" ]; then
+  echo "tailscale: shared runtime unavailable and package has no standalone tailscale-ui" >&2
+  exit 1
+fi
 
 # Without a working checksum applet always unpack the current payload.
 calc_stamp() {
@@ -30,6 +59,12 @@ try_xz() {
   # success separately because POSIX pipelines report only the last status.
   command -v "$1" >/dev/null 2>&1 || return 1
   rm -rf "$stage" && mkdir -p "$stage" || return 1
+  if [ "$format" = bundle_ts ]; then
+    ( "$@" "$src" 2>/dev/null && : > "$stage/.ok" ) |
+      { tar -xf - -C "$stage" tailscaled 2>/dev/null && cat >/dev/null; } &&
+      [ -f "$stage/.ok" ] && [ -s "$stage/tailscaled" ]
+    return $?
+  fi
   ( "$@" "$src" 2>/dev/null && : > "$stage/.ok" ) |
     { tar -xf - -C "$stage" 2>/dev/null && cat >/dev/null; } &&
     [ -f "$stage/.ok" ] && [ -s "$stage/tailscale-ui" ] && [ -s "$stage/tailscaled" ]
@@ -77,6 +112,7 @@ extract_xz_single() {
 
 extract_bundle() {
   src="$1"
+  need_ui="$2"
   stamp="${RUNTIME_DIR}/bundle.stamp"
   want="$(calc_stamp "${src}")"
   cur=""
@@ -84,11 +120,23 @@ extract_bundle() {
     IFS= read -r cur < "$stamp" || cur=""
   fi
 
-  if [ -n "$want" ] && [ -x "${RUNTIME_DIR}/tailscale-ui" ] && [ -x "${RUNTIME_DIR}/tailscaled" ] && [ "${cur}" = "${want}" ]; then
-    return 0
+  if [ -n "$want" ] && [ -x "${RUNTIME_DIR}/tailscaled" ] && [ "${cur}" = "${want}" ]; then
+    if [ "$need_ui" = 0 ] || [ -x "${RUNTIME_DIR}/tailscale-ui" ]; then
+      return 0
+    fi
   fi
 
   stage="${RUNTIME_DIR}/.stage.$$"
+  if [ "$need_ui" = 0 ]; then
+    if decompress_xz bundle_ts; then
+      chmod 0755 "${stage}/tailscaled"
+      mv -f "${stage}/tailscaled" "${RUNTIME_DIR}/tailscaled"
+      rm -rf "${stage}"
+      printf '%s\n' "${want}" > "${stamp}.tmp.$$"
+      mv -f "${stamp}.tmp.$$" "${stamp}"
+      return 0
+    fi
+  fi
   if ! decompress_xz bundle; then
     rm -rf "$stage"
     echo "tailscale: unable to unpack bundle ${src}" >&2
@@ -103,15 +151,41 @@ extract_bundle() {
 }
 
 if [ -f "${PKG_DIR}/bin/bundle.tar.xz" ]; then
-  extract_bundle "${PKG_DIR}/bin/bundle.tar.xz"
+  if [ -n "${UI_KIND}" ]; then
+    extract_bundle "${PKG_DIR}/bin/bundle.tar.xz" 0
+  else
+    extract_bundle "${PKG_DIR}/bin/bundle.tar.xz" 1
+  fi
 else
-  extract_xz_single "${PKG_DIR}/bin/tailscale-ui.xz" "${RUNTIME_DIR}/tailscale-ui"
+  if [ -z "${UI_KIND}" ]; then
+    extract_xz_single "${PKG_DIR}/bin/tailscale-ui.xz" "${RUNTIME_DIR}/tailscale-ui"
+  fi
   extract_xz_single "${PKG_DIR}/bin/tailscaled.xz" "${RUNTIME_DIR}/tailscaled"
 fi
 
-exec "${RUNTIME_DIR}/tailscale-ui" \
-  --listen 127.0.0.1:9116 \
-  --data-dir "${DATA_DIR}" \
-  --runtime-dir "${RUNTIME_DIR}" \
-  --lan-ip "${LAN_IP}" \
-  --tailscaled-bin "${RUNTIME_DIR}/tailscaled"
+case "${UI_KIND}" in
+  dep|shared)
+    exec "${UI_BIN}" tailscale-ui \
+      --listen "${LISTEN}" \
+      --data-dir "${DATA_DIR}" \
+      --runtime-dir "${RUNTIME_DIR}" \
+      --lan-ip "${LAN_IP}" \
+      --tailscaled-bin "${RUNTIME_DIR}/tailscaled"
+    ;;
+  builtin)
+    exec "${UI_BIN}" --applet tailscale-ui \
+      --listen "${LISTEN}" \
+      --data-dir "${DATA_DIR}" \
+      --runtime-dir "${RUNTIME_DIR}" \
+      --lan-ip "${LAN_IP}" \
+      --tailscaled-bin "${RUNTIME_DIR}/tailscaled"
+    ;;
+  *)
+    exec "${RUNTIME_DIR}/tailscale-ui" \
+      --listen "${LISTEN}" \
+      --data-dir "${DATA_DIR}" \
+      --runtime-dir "${RUNTIME_DIR}" \
+      --lan-ip "${LAN_IP}" \
+      --tailscaled-bin "${RUNTIME_DIR}/tailscaled"
+    ;;
+esac

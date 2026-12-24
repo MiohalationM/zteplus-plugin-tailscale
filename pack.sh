@@ -3,6 +3,8 @@
 # Supports two distribution variants so ZTEPlus Market Auto-Dispatch can match each router:
 #   - full: official prebuilt tailscaled (~17-18 MiB .rpkg, for large-flash routers like BE7200 Pro+)
 #   - slim: official ts_omit_* router build (~4.3 MiB .rpkg, fits tight-flash routers like BE5100)
+#   - slim-shared (alias: shared): slim tailscaled.xz + thin run.sh requiring zteplus-box (omits tailscale-ui)
+#   - full-shared: full tailscaled.xz + thin run.sh requiring zteplus-box (omits tailscale-ui)
 #   - both: produces both tailscale-arm64.rpkg and tailscale-arm64-slim.rpkg into an output directory
 # Packs tailscale-ui + tailscaled into a single deterministic bin/bundle.tar.xz (dict=16MiB,
 # ~16 MiB decompress RAM inside the 64 MiB plugin cgroup) to deduplicate shared Go stdlib/runtime.
@@ -49,12 +51,15 @@ if [[ -z "${VARIANT}" ]]; then
 fi
 
 case "${VARIANT}" in
-  full|slim|both) ;;
+  full|slim|both|slim-shared|full-shared|shared) ;;
   *)
-    echo "pack.sh: unsupported variant '${VARIANT}' (expected: full, slim, or both)" >&2
+    echo "pack.sh: unsupported variant '${VARIANT}' (expected: full, slim, both, slim-shared, full-shared, or shared)" >&2
     exit 1
     ;;
 esac
+if [[ "${VARIANT}" == "shared" ]]; then
+  VARIANT="slim-shared"
+fi
 
 SCRATCH="$(mktemp -d)"
 trap 'rm -rf -- "${SCRATCH}"' EXIT
@@ -213,25 +218,21 @@ pack_one() {
   local label="$1"
   local out_pkg="$2"
   local ts_raw="$3"
-  local ui_bin="${SCRATCH}/tailscale-ui-${label}"
-  local bundle_xz="${SCRATCH}/bundle-${label}.tar.xz"
+  local shared_mode="${4:-0}"
+  local variant_file="${SCRATCH}/variant-${label}"
+  local manifest_path="${PLUGIN_DIR}/manifest.json"
+  local ui_bin=""
+  local ts_xz=""
+  local bundle_xz=""
 
-  # --variant both needs a separate controller for each bundle.
-  (
-    cd "${PLUGIN_DIR}"
-    GOPROXY=off GOSUMDB=off CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -buildvcs=false \
-      -ldflags="-s -w -X main.buildVariant=${label}" -o "${ui_bin}" ./cmd/tailscale-ui
-  )
-
-  make_bundle_xz "${ui_bin}" "${ts_raw}" "${bundle_xz}"
+  printf '%s\n' "${label}" > "${variant_file}"
 
   mkdir -p "$(dirname "${out_pkg}")"
   local pack_args=(
     pack
-    -manifest "${PLUGIN_DIR}/manifest.json"
     -format tar
     -asset "bin/run.sh=${PLUGIN_DIR}/bin/run.sh"
-    -asset "bin/bundle.tar.xz=${bundle_xz}"
+    -asset "bin/variant=${variant_file}"
     -asset "scripts/net_up.sh=${PLUGIN_DIR}/scripts/net_up.sh"
     -asset "scripts/net_down.sh=${PLUGIN_DIR}/scripts/net_down.sh"
     -asset "scripts/status.sh=${PLUGIN_DIR}/scripts/status.sh"
@@ -240,10 +241,45 @@ pack_one() {
     -asset "README.md=${PLUGIN_DIR}/README.md"
     -out "${out_pkg}"
   )
+
+  if [[ "${shared_mode}" == "1" ]]; then
+    manifest_path="${SCRATCH}/manifest-${label}-shared.json"
+    "${PYTHON}" -I -B -S - "${PLUGIN_DIR}/manifest.json" "${manifest_path}" <<'PY'
+import json, sys
+with open(sys.argv[1], encoding="utf-8") as f:
+    m = json.load(f)
+m["min_host_version"] = "2.1.0"
+m["requires_pkg"] = {
+    "id": "zteplus-box",
+    "min_version": "2.1.0",
+    "repo": "MiohalationM/zteplus-plugin-box",
+    "optional": False,
+}
+with open(sys.argv[2], "w", encoding="utf-8") as f:
+    json.dump(m, f, indent=2, ensure_ascii=False)
+    f.write("\n")
+PY
+    ts_xz="${SCRATCH}/tailscaled-${label}.xz"
+    xz -T1 -9e --lzma2=dict=16MiB --check=crc32 -c "${ts_raw}" > "${ts_xz}"
+    pack_args+=(-asset "bin/tailscaled.xz=${ts_xz}")
+  else
+    ui_bin="${SCRATCH}/tailscale-ui-${label}"
+    bundle_xz="${SCRATCH}/bundle-${label}.tar.xz"
+    # --variant both needs a separate controller for each bundle.
+    (
+      cd "${PLUGIN_DIR}"
+      GOPROXY=off GOSUMDB=off CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -buildvcs=false \
+        -ldflags="-s -w -X zteplus-plugin-tailscale/applet.buildVariant=${label}" -o "${ui_bin}" ./cmd/tailscale-ui
+    )
+    make_bundle_xz "${ui_bin}" "${ts_raw}" "${bundle_xz}"
+    pack_args+=(-asset "bin/bundle.tar.xz=${bundle_xz}")
+  fi
+
+  pack_args+=(-manifest "${manifest_path}")
   if [[ -n "${SIGN_KEY}" ]]; then
     pack_args+=(-key "${SIGN_KEY}")
   fi
-  "${SCRATCH}/rpkg" "${pack_args[@]}" > "${SCRATCH}/packed-${label}.json"
+  "${SCRATCH}/rpkg" "${pack_args[@]}" > "${SCRATCH}/packed-${label}-${shared_mode}.json"
 
   local go_verify=(verify -in "${out_pkg}")
   local py_verify=(--in "${out_pkg}")
@@ -251,16 +287,23 @@ pack_one() {
     go_verify+=(-pub "${PUB_KEY}")
     py_verify+=(--pub "${PUB_KEY}")
   fi
-  "${SCRATCH}/rpkg" "${go_verify[@]}" > "${SCRATCH}/go-verified-${label}.json"
+  "${SCRATCH}/rpkg" "${go_verify[@]}" > "${SCRATCH}/go-verified-${label}-${shared_mode}.json"
   env -i HOME="${SCRATCH}" PATH='' "${PYTHON}" -I -B -S \
-    "${REPO_ROOT}/tools/verify_rpkg.py" "${py_verify[@]}" > "${SCRATCH}/py-verified-${label}.json"
+    "${REPO_ROOT}/tools/verify_rpkg.py" "${py_verify[@]}" > "${SCRATCH}/py-verified-${label}-${shared_mode}.json"
 
-  local size ui_bin_size ts_bin_size bundle_size
+  local size ts_bin_size
   size="$(wc -c < "${out_pkg}" | tr -d ' ')"
-  ui_bin_size="$(wc -c < "${ui_bin}" | tr -d ' ')"
   ts_bin_size="$(wc -c < "${ts_raw}" | tr -d ' ')"
-  bundle_size="$(wc -c < "${bundle_xz}" | tr -d ' ')"
-  echo "Packed [${label}] ${out_pkg} (${size} B; bundle.tar.xz ${bundle_size} B; raw tailscale-ui ${ui_bin_size} B + tailscaled ${ts_bin_size} B)"
+  if [[ "${shared_mode}" == "1" ]]; then
+    local ts_xz_size
+    ts_xz_size="$(wc -c < "${ts_xz}" | tr -d ' ')"
+    echo "Packed [${label}-shared] ${out_pkg} (${size} B; tailscaled.xz ${ts_xz_size} B; raw tailscaled ${ts_bin_size} B; omits tailscale-ui)"
+  else
+    local ui_bin_size bundle_size
+    ui_bin_size="$(wc -c < "${ui_bin}" | tr -d ' ')"
+    bundle_size="$(wc -c < "${bundle_xz}" | tr -d ' ')"
+    echo "Packed [${label}] ${out_pkg} (${size} B; bundle.tar.xz ${bundle_size} B; raw tailscale-ui ${ui_bin_size} B + tailscaled ${ts_bin_size} B)"
+  fi
 }
 
 if [[ "${VARIANT}" == "both" ]]; then
@@ -270,20 +313,34 @@ if [[ "${VARIANT}" == "both" ]]; then
   echo "[3/4] Preparing slim tailscaled arm64 binary..."
   prepare_slim_tailscaled "" "${SCRATCH}/tailscaled-slim"
   echo "[4/4] Packing and dual-verifying both full and slim .rpkg archives..."
-  pack_one "full" "${OUT_DIR}/tailscale-arm64.rpkg" "${SCRATCH}/tailscaled-full"
-  pack_one "slim" "${OUT_DIR}/tailscale-arm64-slim.rpkg" "${SCRATCH}/tailscaled-slim"
+  pack_one "full" "${OUT_DIR}/tailscale-arm64.rpkg" "${SCRATCH}/tailscaled-full" 0
+  pack_one "slim" "${OUT_DIR}/tailscale-arm64-slim.rpkg" "${SCRATCH}/tailscaled-slim" 0
+elif [[ "${VARIANT}" == "slim-shared" ]]; then
+  OUT_PKG="${OUT_TARGET:-${PLUGIN_DIR}/tailscale-arm64-slim-shared.rpkg}"
+  echo "[2/4] Preparing slim tailscaled arm64 binary..."
+  prepare_slim_tailscaled "${TAILSCALED_IN}" "${SCRATCH}/tailscaled-slim"
+  echo "[3/4] Packing deterministic slim-shared .rpkg archive (requires zteplus-box)..."
+  echo "[4/4] Dual-verifying with Go rpkg and Python verify_rpkg.py..."
+  pack_one "slim" "${OUT_PKG}" "${SCRATCH}/tailscaled-slim" 1
+elif [[ "${VARIANT}" == "full-shared" ]]; then
+  OUT_PKG="${OUT_TARGET:-${PLUGIN_DIR}/tailscale-arm64-full-shared.rpkg}"
+  echo "[2/4] Preparing full tailscaled arm64 binary..."
+  prepare_full_tailscaled "${TAILSCALED_IN}" "${SCRATCH}/tailscaled-full"
+  echo "[3/4] Packing deterministic full-shared .rpkg archive (requires zteplus-box)..."
+  echo "[4/4] Dual-verifying with Go rpkg and Python verify_rpkg.py..."
+  pack_one "full" "${OUT_PKG}" "${SCRATCH}/tailscaled-full" 1
 elif [[ "${VARIANT}" == "slim" ]]; then
   OUT_PKG="${OUT_TARGET:-${PLUGIN_DIR}/tailscale-arm64-slim.rpkg}"
   echo "[2/4] Preparing slim tailscaled arm64 binary..."
   prepare_slim_tailscaled "${TAILSCALED_IN}" "${SCRATCH}/tailscaled-slim"
   echo "[3/4] Packing deterministic slim .rpkg archive..."
   echo "[4/4] Dual-verifying with Go rpkg and Python verify_rpkg.py..."
-  pack_one "slim" "${OUT_PKG}" "${SCRATCH}/tailscaled-slim"
+  pack_one "slim" "${OUT_PKG}" "${SCRATCH}/tailscaled-slim" 0
 else
   OUT_PKG="${OUT_TARGET:-${PLUGIN_DIR}/tailscale-arm64.rpkg}"
   echo "[2/4] Preparing full tailscaled arm64 binary..."
   prepare_full_tailscaled "${TAILSCALED_IN}" "${SCRATCH}/tailscaled-full"
   echo "[3/4] Packing deterministic full .rpkg archive..."
   echo "[4/4] Dual-verifying with Go rpkg and Python verify_rpkg.py..."
-  pack_one "full" "${OUT_PKG}" "${SCRATCH}/tailscaled-full"
+  pack_one "full" "${OUT_PKG}" "${SCRATCH}/tailscaled-full" 0
 fi

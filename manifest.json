@@ -2,8 +2,8 @@
   "format": 1,
   "id": "tailscale",
   "name": "Tailscale 异地组网",
-  "version": "1.0.1",
-  "revision": 2,
+  "version": "1.1.0",
+  "revision": 3,
   "description": "免公网 IP 零配置异地组网与子网路由，原生面板一键扫码绑定，手机随时连回家访问局域网设备，不破坏原厂 FFE 硬件加速。",
   "author": "ZTEPlus Official",
   "arch": "arm64",
@@ -13,6 +13,16 @@
   "memory_mb": 64,
   "cpu_affinity": "non_cpu0",
   "privileged": true,
+  "host_api": [
+    "notify",
+    "summary:write"
+  ],
+  "requires_pkg": {
+    "id": "zteplus-box",
+    "min_version": "2.1.0",
+    "repo": "MiohalationM/zteplus-plugin-box",
+    "optional": true
+  },
   "network": {
     "net_up": "scripts/net_up.sh",
     "net_down": "scripts/net_down.sh"

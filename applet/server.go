@@ -1,4 +1,4 @@
-package main
+package applet
 
 import (
 	"context"
@@ -152,7 +152,7 @@ func (s *appServer) buildStatus(ctx context.Context) StatusResponse {
 	cfg := s.store.Get()
 	lanCIDR := s.store.LANCIDR()
 	resp := StatusResponse{
-		Variant:            buildVariant,
+		Variant:            effectiveVariant(),
 		UserspaceSupported: userspaceSupported(),
 		BackendState:       "Unavailable",
 		Peers:              []PeerView{},

@@ -1,4 +1,4 @@
-package main
+package applet
 
 import (
 	"bytes"
@@ -856,7 +856,7 @@ func TestSlimRequiresKernelTUN(t *testing.T) {
 }
 
 func TestNetUpWithoutTUN(t *testing.T) {
-	hook, err := os.ReadFile("../../scripts/net_up.sh")
+	hook, err := os.ReadFile("../scripts/net_up.sh")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -927,5 +927,65 @@ func TestFlashFloorIncludesSerializedSettings(t *testing.T) {
 	free++
 	if _, err := store.Save(cfg); err != nil {
 		t.Fatalf("at floor: %v", err)
+	}
+}
+
+func TestDynamicBridgePortVariantAndSummary(t *testing.T) {
+	t.Setenv("RPKG_LAN_BRIDGE", "br-lan")
+	if got := lanBridgeName(); got != "br-lan" {
+		t.Fatalf("lanBridgeName()=%q want br-lan", got)
+	}
+	t.Setenv("RPKG_LAN_BRIDGE", "bad/name")
+	if got := lanBridgeName(); got != "br0" {
+		t.Fatalf("invalid bridge fallback=%q want br0", got)
+	}
+	t.Setenv("RPKG_ADMIN_PORT", "19116")
+	if got := defaultListenAddr(); got != "127.0.0.1:19116" {
+		t.Fatalf("defaultListenAddr()=%q want 127.0.0.1:19116", got)
+	}
+	t.Setenv("TAILSCALE_VARIANT", "slim")
+	if userspaceSupported() || effectiveVariant() != "slim" {
+		t.Fatalf("TAILSCALE_VARIANT=slim should disable userspace fallback")
+	}
+
+	var (
+		mu      sync.Mutex
+		gotAuth string
+		gotPath string
+		gotBody summaryPayload
+		calls   int
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		gotAuth = r.Header.Get("Authorization")
+		gotPath = r.URL.Path
+		_ = json.NewDecoder(r.Body).Decode(&gotBody)
+		calls++
+		mu.Unlock()
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	t.Setenv("RPKG_HOST_API", "")
+	t.Setenv("RPKG_HOST_TOKEN", "")
+	if newSummaryReporterFromEnv() != nil {
+		t.Fatal("expected nil reporter when host API env unset")
+	}
+	t.Setenv("RPKG_HOST_API", srv.URL)
+	t.Setenv("RPKG_HOST_TOKEN", "tok-ts")
+	rep := newSummaryReporterFromEnv()
+	if rep == nil {
+		t.Fatal("expected active reporter")
+	}
+	p := buildTailscaleSummary("Running", 2, 3, true, true, "home.ts.net")
+	rep.Report(p)
+	rep.Report(p)
+	mu.Lock()
+	defer mu.Unlock()
+	if calls != 1 || gotPath != "/v1/summary" || gotAuth != "Bearer tok-ts" {
+		t.Fatalf("unexpected summary request: calls=%d path=%q auth=%q", calls, gotPath, gotAuth)
+	}
+	if gotBody.Metrics["state"] != "Running" || gotBody.Metrics["peers_online"] != "2/3" || gotBody.Metrics["exit_node"] != "on" || gotBody.Metrics["subnet_router"] != "on" {
+		t.Fatalf("unexpected summary metrics: %+v", gotBody)
 	}
 }

@@ -1,4 +1,4 @@
-package main
+package applet
 
 import (
 	"context"
@@ -82,6 +82,7 @@ type tailscaledSupervisor struct {
 	store              *SettingsStore
 	client             *LocalAPIClient
 	notifier           *hostNotifier
+	summary            *summaryReporter
 	notifyPollInterval time.Duration
 	logs               *ringBuffer
 	detectTUNFn        func() bool
@@ -154,6 +155,7 @@ func newSupervisor(dataDir, runtimeDir, tailscaledBin string, store *SettingsSto
 		store:              store,
 		client:             client,
 		notifier:           newHostNotifierFromEnv(),
+		summary:            newSummaryReporterFromEnv(),
 		notifyPollInterval: 30 * time.Second,
 		logs:               newRingBuffer(ringLogCap),
 		detectTUNFn:        defaultDetectTUN,
@@ -171,7 +173,14 @@ var buildVariant = "full"
 
 var errSlimUserspace = errors.New("精简版不支持用户态网络，请选择内核 TUN 或安装完整版")
 
-func userspaceSupported() bool { return buildVariant != "slim" }
+func effectiveVariant() string {
+	if v := strings.ToLower(strings.TrimSpace(os.Getenv("TAILSCALE_VARIANT"))); v == "slim" || v == "full" {
+		return v
+	}
+	return buildVariant
+}
+
+func userspaceSupported() bool { return effectiveVariant() != "slim" }
 
 func (s *tailscaledSupervisor) resolveTUNMode(cfgMode string) (string, error) {
 	if cfgMode == "userspace" {
@@ -209,7 +218,7 @@ func (s *tailscaledSupervisor) Start() error {
 	s.started = true
 	s.mu.Unlock()
 	go s.loop()
-	if s.notifier.Enabled() && s.client != nil {
+	if (s.notifier.Enabled() || s.summary != nil) && s.client != nil {
 		go s.watchBackendState()
 	} else {
 		close(s.watchDoneCh)
@@ -575,8 +584,18 @@ func (s *tailscaledSupervisor) watchBackendState() {
 	}
 }
 
+func (s *tailscaledSupervisor) routeFlags() (exitNode, subnetRouter bool) {
+	if s.store == nil {
+		return false, false
+	}
+	cfg := s.store.Get()
+	exitNode = cfg.AdvertiseExitNode
+	subnetRouter = cfg.AdvertiseLAN || len(cfg.AdvertiseRoutes) > 0
+	return exitNode, subnetRouter
+}
+
 func (s *tailscaledSupervisor) pollBackendStateOnce(prevState *string, alertedDown *bool, errStreak *int) {
-	if s.client == nil || !s.notifier.Enabled() {
+	if s.client == nil || (!s.notifier.Enabled() && s.summary == nil) {
 		return
 	}
 	callCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
@@ -585,6 +604,10 @@ func (s *tailscaledSupervisor) pollBackendStateOnce(prevState *string, alertedDo
 	var cur, tailnet, selfIP string
 	if err != nil {
 		*errStreak++
+		if *errStreak >= 2 && s.summary != nil {
+			exitNode, subnetRouter := s.routeFlags()
+			s.summary.Report(buildTailscaleSummary("Unavailable", 0, 0, exitNode, subnetRouter, ""))
+		}
 		if *prevState == "Running" && s.WantRunning() && *errStreak >= 2 {
 			cur = "Unavailable"
 		} else {
@@ -593,9 +616,6 @@ func (s *tailscaledSupervisor) pollBackendStateOnce(prevState *string, alertedDo
 	} else {
 		*errStreak = 0
 		cur = strings.TrimSpace(st.BackendState)
-		if cur == "" || cur == "Starting" || cur == "NoState" {
-			return
-		}
 		if st.CurrentTailnet != nil {
 			tailnet = strings.TrimSpace(st.CurrentTailnet.Name)
 		}
@@ -604,6 +624,23 @@ func (s *tailscaledSupervisor) pollBackendStateOnce(prevState *string, alertedDo
 		} else if st.Self != nil && len(st.Self.TailscaleIPs) > 0 {
 			selfIP = strings.TrimSpace(st.Self.TailscaleIPs[0])
 		}
+		if s.summary != nil {
+			onlinePeers := 0
+			for _, p := range st.Peer {
+				if p.Online {
+					onlinePeers++
+				}
+			}
+			exitNode, subnetRouter := s.routeFlags()
+			s.summary.Report(buildTailscaleSummary(cur, onlinePeers, len(st.Peer), exitNode, subnetRouter, tailnet))
+		}
+		if cur == "" || cur == "Starting" || cur == "NoState" {
+			return
+		}
+	}
+	if !s.notifier.Enabled() {
+		*prevState = cur
+		return
 	}
 	title, msg, level, key, nextAlerted, ok := evaluateTailscaleNotify(*prevState, cur, s.WantRunning(), *alertedDown, tailnet, selfIP)
 	*prevState = cur

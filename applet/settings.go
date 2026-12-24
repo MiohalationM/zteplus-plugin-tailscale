@@ -1,4 +1,4 @@
-package main
+package applet
 
 import (
 	"encoding/json"
@@ -55,9 +55,26 @@ func defaultFreeSpace(dir string) (uint64, error) {
 }
 
 // Prefer the actual prefix of the router LAN address on the configured bridge.
+func lanBridgeName() string {
+	br := envOr("RPKG_LAN_BRIDGE", "br0")
+	switch br {
+	case ".", "..", "all", "default":
+		return "br0"
+	}
+	if len(br) > 15 || strings.HasPrefix(br, "-") {
+		return "br0"
+	}
+	for _, r := range br {
+		if !((r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '_' || r == '.' || r == '-') {
+			return "br0"
+		}
+	}
+	return br
+}
+
 func deriveLANCIDR(lanIP string) string {
 	var addrs []net.Addr
-	if iface, err := net.InterfaceByName(envOr("RPKG_LAN_BRIDGE", "br0")); err == nil {
+	if iface, err := net.InterfaceByName(lanBridgeName()); err == nil {
 		addrs, _ = iface.Addrs()
 	}
 	return lanCIDRFromAddrs(lanIP, addrs)
