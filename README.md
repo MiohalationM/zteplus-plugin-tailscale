@@ -23,6 +23,7 @@
 - **保护原厂 FFE 硬件加速**：`scripts/net_up.sh` 绝不修改全局 `/proc/sys/net/ipv4/ip_forward`，仅按接口开启 `tailscale0` 与 `br0` 转发并使用兼容老内核 `iptables 1.4.13`（`-m state`）的 `ZTEPLUS_PLUG_TAILSCALE_*` 独立链；停止/卸载时幂等回收并安全还原。
 - **默认不抢占路由器 DNS**：`accept_dns` 默认关闭，避免覆写 `/etc/resolv.conf` 或与 ZTEPlus `:1054` DNS 冲突。
 - **闪存底线保护**：设置保存走 `settings.json`（`0600`）原子写入，并强制校验 `/Plugin` 可用空间 `≥ 2.5 MiB + max(64 KiB, 序列化大小 + 16 KiB)`；运行日志与 `tailscaled` 临时目录/socket 全部驻留内存 `tmpfs`（`RPKG_RUNTIME_DIR`），日志保留 16 KiB 内存环并自动脱敏 `tskey-*`。
+- **接入宿主通知中心（ZTEPlus `v2.0.2+`）**：自动识别宿主注入的 `RPKG_NOTIFY_URL` / `RPKG_NOTIFY_TOKEN` 本机通知通道，无需重复填写推送凭据。在节点登录态过期需要重新授权、后台隧道意外离线或离线后恢复上线时自动推送通知；用户手动暂停/启动不产生多余提醒，运行在旧版宿主上自动静默降级。
 
 ## 合规说明（零预置闭源/第三方二进制）
 

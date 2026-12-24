@@ -75,17 +75,20 @@ func (r *ringBuffer) String() string {
 // tailscaledSupervisor manages the child tailscaled lifecycle in RAM (tmpfs),
 // auto-selects kernel TUN vs userspace-networking, and syncs saved prefs once LocalAPI is ready.
 type tailscaledSupervisor struct {
-	dataDir       string
-	runtimeDir    string
-	tailscaledBin string
-	sockPath      string
-	store         *SettingsStore
-	client        *LocalAPIClient
-	logs          *ringBuffer
-	detectTUNFn   func() bool
-	netHookFn     func(up bool) error
+	dataDir            string
+	runtimeDir         string
+	tailscaledBin      string
+	sockPath           string
+	store              *SettingsStore
+	client             *LocalAPIClient
+	notifier           *hostNotifier
+	notifyPollInterval time.Duration
+	logs               *ringBuffer
+	detectTUNFn        func() bool
+	netHookFn          func(up bool) error
 
 	mu              sync.RWMutex
+	started         bool
 	running         bool
 	pid             int
 	tunActive       string
@@ -97,12 +100,13 @@ type tailscaledSupervisor struct {
 	activePort      int
 	activeTUNConfig string
 
-	stopOnce sync.Once
-	stopCh   chan struct{}
-	doneCh   chan struct{}
-	wakeCh   chan struct{}
-	cmdMu    sync.Mutex
-	cmd      *exec.Cmd
+	stopOnce    sync.Once
+	stopCh      chan struct{}
+	doneCh      chan struct{}
+	watchDoneCh chan struct{}
+	wakeCh      chan struct{}
+	cmdMu       sync.Mutex
+	cmd         *exec.Cmd
 }
 
 func defaultDetectTUN() bool {
@@ -143,19 +147,22 @@ func defaultTailscaleNetHook(runtimeDir string) func(up bool) error {
 func newSupervisor(dataDir, runtimeDir, tailscaledBin string, store *SettingsStore, client *LocalAPIClient) *tailscaledSupervisor {
 	sockPath := filepath.Join(runtimeDir, "tailscaled.sock")
 	return &tailscaledSupervisor{
-		dataDir:       dataDir,
-		runtimeDir:    runtimeDir,
-		tailscaledBin: tailscaledBin,
-		sockPath:      sockPath,
-		store:         store,
-		client:        client,
-		logs:          newRingBuffer(ringLogCap),
-		detectTUNFn:   defaultDetectTUN,
-		netHookFn:     defaultTailscaleNetHook(runtimeDir),
-		wantRunning:   true,
-		stopCh:        make(chan struct{}),
-		doneCh:        make(chan struct{}),
-		wakeCh:        make(chan struct{}, 1),
+		dataDir:            dataDir,
+		runtimeDir:         runtimeDir,
+		tailscaledBin:      tailscaledBin,
+		sockPath:           sockPath,
+		store:              store,
+		client:             client,
+		notifier:           newHostNotifierFromEnv(),
+		notifyPollInterval: 30 * time.Second,
+		logs:               newRingBuffer(ringLogCap),
+		detectTUNFn:        defaultDetectTUN,
+		netHookFn:          defaultTailscaleNetHook(runtimeDir),
+		wantRunning:        true,
+		stopCh:             make(chan struct{}),
+		doneCh:             make(chan struct{}),
+		watchDoneCh:        make(chan struct{}),
+		wakeCh:             make(chan struct{}, 1),
 	}
 }
 
@@ -198,7 +205,15 @@ func (s *tailscaledSupervisor) Start() error {
 	if err := os.WriteFile(filepath.Join(s.runtimeDir, "mode.env"), []byte(mode), 0o600); err != nil {
 		return err
 	}
+	s.mu.Lock()
+	s.started = true
+	s.mu.Unlock()
 	go s.loop()
+	if s.notifier.Enabled() && s.client != nil {
+		go s.watchBackendState()
+	} else {
+		close(s.watchDoneCh)
+	}
 	return nil
 }
 
@@ -206,9 +221,22 @@ func (s *tailscaledSupervisor) Stop() {
 	s.stopOnce.Do(func() {
 		close(s.stopCh)
 		s.terminateCurrentChild()
+		s.mu.RLock()
+		wasStarted := s.started
+		s.mu.RUnlock()
+		if !wasStarted {
+			return
+		}
+		deadline := time.NewTimer(7 * time.Second)
+		defer deadline.Stop()
 		select {
 		case <-s.doneCh:
-		case <-time.After(7 * time.Second):
+		case <-deadline.C:
+			return
+		}
+		select {
+		case <-s.watchDoneCh:
+		case <-deadline.C:
 		}
 	})
 }
@@ -508,6 +536,81 @@ func buildTailscaledEnv(runtimeDir string) []string {
 		"TMPDIR="+runtimeDir,
 	)
 	return env
+}
+
+// watchBackendState observes meaningful Tailscale BackendState transitions
+// and pushes alerts through the ZTEPlus host notification bridge when enabled.
+func (s *tailscaledSupervisor) watchBackendState() {
+	defer close(s.watchDoneCh)
+	interval := s.notifyPollInterval
+	if interval <= 0 {
+		interval = 30 * time.Second
+	}
+	initialDelay := 5 * time.Second
+	if interval < initialDelay {
+		initialDelay = interval
+	}
+	var (
+		prevState   string
+		alertedDown bool
+		errStreak   int
+	)
+	timer := time.NewTimer(initialDelay)
+	defer timer.Stop()
+	select {
+	case <-s.stopCh:
+		return
+	case <-timer.C:
+		s.pollBackendStateOnce(&prevState, &alertedDown, &errStreak)
+	}
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-s.stopCh:
+			return
+		case <-ticker.C:
+			s.pollBackendStateOnce(&prevState, &alertedDown, &errStreak)
+		}
+	}
+}
+
+func (s *tailscaledSupervisor) pollBackendStateOnce(prevState *string, alertedDown *bool, errStreak *int) {
+	if s.client == nil || !s.notifier.Enabled() {
+		return
+	}
+	callCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	st, err := s.client.Status(callCtx)
+	cancel()
+	var cur, tailnet, selfIP string
+	if err != nil {
+		*errStreak++
+		if *prevState == "Running" && s.WantRunning() && *errStreak >= 2 {
+			cur = "Unavailable"
+		} else {
+			return
+		}
+	} else {
+		*errStreak = 0
+		cur = strings.TrimSpace(st.BackendState)
+		if cur == "" || cur == "Starting" || cur == "NoState" {
+			return
+		}
+		if st.CurrentTailnet != nil {
+			tailnet = strings.TrimSpace(st.CurrentTailnet.Name)
+		}
+		if len(st.TailscaleIPs) > 0 {
+			selfIP = strings.TrimSpace(st.TailscaleIPs[0])
+		} else if st.Self != nil && len(st.Self.TailscaleIPs) > 0 {
+			selfIP = strings.TrimSpace(st.Self.TailscaleIPs[0])
+		}
+	}
+	title, msg, level, key, nextAlerted, ok := evaluateTailscaleNotify(*prevState, cur, s.WantRunning(), *alertedDown, tailnet, selfIP)
+	*prevState = cur
+	*alertedDown = nextAlerted
+	if ok {
+		s.notifier.Send(context.Background(), title, msg, level, key)
+	}
 }
 
 // ensureExecutableWritable sanity-checks a path helper for tests.

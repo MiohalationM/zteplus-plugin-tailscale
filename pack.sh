@@ -13,7 +13,7 @@ umask 077
 export GOTOOLCHAIN=local GOTELEMETRY=off
 
 PLUGIN_DIR="$(cd "$(dirname "$0")" && pwd)"
-REPO_ROOT="$(cd "${PLUGIN_DIR}/../.." && pwd)"
+REPO_ROOT="${ZTEPLUS_ROOT:-$(cd "${PLUGIN_DIR}/../.." && pwd)}"
 PUB_KEY="${RPKG_PUB_KEY:-}"
 SIGN_KEY="${RPKG_SIGN_KEY:-}"
 TAILSCALE_VERSION="${TAILSCALE_VERSION:-}"
