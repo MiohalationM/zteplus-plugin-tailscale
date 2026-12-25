@@ -527,23 +527,56 @@ func (s *tailscaledSupervisor) terminateCurrentChild() {
 	}
 }
 
+func findHostCAFile() string {
+	for _, envKey := range []string{"RPKG_PKG_DIR", "RPKG_DATA_DIR"} {
+		if dir := strings.TrimSpace(os.Getenv(envKey)); dir != "" {
+			hostRoot := filepath.Dir(filepath.Dir(filepath.Clean(dir)))
+			if hostRoot != "" && hostRoot != "." && hostRoot != string(filepath.Separator) {
+				cand := filepath.Join(hostRoot, "config", "ca-certificates.crt")
+				if info, err := os.Stat(cand); err == nil && info.Mode().IsRegular() && info.Size() > 0 {
+					return cand
+				}
+			}
+		}
+	}
+	if info, err := os.Stat("/Plugin/zteplus/config/ca-certificates.crt"); err == nil && info.Mode().IsRegular() && info.Size() > 0 {
+		return "/Plugin/zteplus/config/ca-certificates.crt"
+	}
+	return ""
+}
+
 func buildTailscaledEnv(runtimeDir string) []string {
-	env := make([]string, 0, len(os.Environ())+4)
+	env := make([]string, 0, len(os.Environ())+6)
+	hasSSLCert := false
 	for _, kv := range os.Environ() {
 		if strings.HasPrefix(kv, "TS_NO_LOGS_NO_SUPPORT=") ||
 			strings.HasPrefix(kv, "TS_DEBUG_FIREWALL_MODE=") ||
+			strings.HasPrefix(kv, "GOMEMLIMIT=") ||
 			strings.HasPrefix(kv, "HOME=") ||
 			strings.HasPrefix(kv, "TMPDIR=") {
 			continue
 		}
+		if strings.HasPrefix(kv, "SSL_CERT_FILE=") && strings.TrimSpace(strings.TrimPrefix(kv, "SSL_CERT_FILE=")) != "" {
+			hasSSLCert = true
+		}
 		env = append(env, kv)
+	}
+	memLimit := strings.TrimSpace(os.Getenv("TAILSCALED_GOMEMLIMIT"))
+	if memLimit == "" {
+		memLimit = "38MiB"
 	}
 	env = append(env,
 		"TS_NO_LOGS_NO_SUPPORT=true",
 		"TS_DEBUG_FIREWALL_MODE=iptables",
+		"GOMEMLIMIT="+memLimit,
 		"HOME="+runtimeDir,
 		"TMPDIR="+runtimeDir,
 	)
+	if !hasSSLCert {
+		if ca := findHostCAFile(); ca != "" {
+			env = append(env, "SSL_CERT_FILE="+ca)
+		}
+	}
 	return env
 }
 

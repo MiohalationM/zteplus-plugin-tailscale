@@ -11,6 +11,7 @@ PORT="${RPKG_ADMIN_PORT:-9116}"
 LISTEN="127.0.0.1:${PORT}"
 
 mkdir -p "${RUNTIME_DIR}" "${DATA_DIR}"
+export GOMEMLIMIT="${GOMEMLIMIT:-18MiB}" GOMAXPROCS="${GOMAXPROCS:-1}"
 
 # Read optional package variant marker (data only, never sourced).
 if [ -z "${TAILSCALE_VARIANT:-}" ] && [ -f "${PKG_DIR}/bin/variant" ]; then

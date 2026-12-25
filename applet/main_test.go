@@ -989,3 +989,51 @@ func TestDynamicBridgePortVariantAndSummary(t *testing.T) {
 		t.Fatalf("unexpected summary metrics: %+v", gotBody)
 	}
 }
+
+func TestBuildTailscaledEnvLimitsAndCA(t *testing.T) {
+	root := t.TempDir()
+	caDir := filepath.Join(root, "config")
+	pkgDir := filepath.Join(root, "plugins", "tailscale")
+	if err := os.MkdirAll(caDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(pkgDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	caPath := filepath.Join(caDir, "ca-certificates.crt")
+	if err := os.WriteFile(caPath, []byte("test-ca"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Setenv("GOMEMLIMIT", "18MiB")
+	t.Setenv("TAILSCALED_GOMEMLIMIT", "")
+	t.Setenv("SSL_CERT_FILE", "")
+	t.Setenv("RPKG_PKG_DIR", pkgDir)
+
+	env := buildTailscaledEnv("/tmp/ts-run")
+	envMap := map[string]string{}
+	for _, kv := range env {
+		if k, v, ok := strings.Cut(kv, "="); ok {
+			envMap[k] = v
+		}
+	}
+	if envMap["GOMEMLIMIT"] != "38MiB" {
+		t.Fatalf("GOMEMLIMIT = %q, want 38MiB", envMap["GOMEMLIMIT"])
+	}
+	if envMap["SSL_CERT_FILE"] != caPath {
+		t.Fatalf("SSL_CERT_FILE = %q, want %q", envMap["SSL_CERT_FILE"], caPath)
+	}
+
+	// Host-injected SSL_CERT_FILE is preserved without override.
+	t.Setenv("SSL_CERT_FILE", "/custom/ca.crt")
+	env2 := buildTailscaledEnv("/tmp/ts-run")
+	var gotCA string
+	for _, kv := range env2 {
+		if strings.HasPrefix(kv, "SSL_CERT_FILE=") {
+			gotCA = strings.TrimPrefix(kv, "SSL_CERT_FILE=")
+		}
+	}
+	if gotCA != "/custom/ca.crt" {
+		t.Fatalf("host SSL_CERT_FILE = %q, want /custom/ca.crt", gotCA)
+	}
+}
