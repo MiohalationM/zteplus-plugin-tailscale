@@ -2,8 +2,8 @@
   "format": 1,
   "id": "tailscale",
   "name": "Tailscale 异地组网",
-  "version": "1.1.0",
-  "revision": 3,
+  "version": "1.1.1",
+  "revision": 4,
   "description": "免公网 IP 零配置异地组网与子网路由，原生面板一键扫码绑定，手机随时连回家访问局域网设备，不破坏原厂 FFE 硬件加速。",
   "author": "ZTEPlus Official",
   "arch": "arm64",
@@ -19,7 +19,7 @@
   ],
   "requires_pkg": {
     "id": "zteplus-box",
-    "min_version": "2.1.0",
+    "min_version": "2.3.1",
     "repo": "MiohalationM/zteplus-plugin-box",
     "optional": true
   },

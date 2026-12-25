@@ -249,9 +249,10 @@ import json, sys
 with open(sys.argv[1], encoding="utf-8") as f:
     m = json.load(f)
 m["min_host_version"] = "2.1.0"
+req_min = (m.get("requires_pkg") or {}).get("min_version") or "2.3.1"
 m["requires_pkg"] = {
     "id": "zteplus-box",
-    "min_version": "2.1.0",
+    "min_version": req_min,
     "repo": "MiohalationM/zteplus-plugin-box",
     "optional": False,
 }
