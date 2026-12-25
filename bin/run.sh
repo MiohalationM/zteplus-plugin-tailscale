@@ -41,7 +41,7 @@ fi
 
 # Without a working checksum applet always unpack the current payload.
 calc_stamp() {
-  for sum in sha256sum cksum; do
+  for sum in sha256sum cksum md5sum; do
     if line="$("$sum" < "$1" 2>/dev/null)" && [ -n "$line" ]; then
       printf '%s\n' "${line%% *}"
       return 0
