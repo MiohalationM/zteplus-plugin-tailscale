@@ -23,6 +23,7 @@
 - **原生扫码绑定**：内置纯 Go ISO/IEC 18004 QR SVG 编码器（零第三方依赖），面板一键生成二维码并同步支持 `Auth Key` 登录（凭据直传 LocalAPI，不落盘、不回显、不进日志）。
 - **支持 Headscale 自建控制服务器**：可直接在面板填写自定义 `http://` / `https://` 控制服务器地址。
 - **保护原厂 FFE 硬件加速**：`scripts/net_up.sh` 绝不修改全局 `/proc/sys/net/ipv4/ip_forward`，仅按接口开启 `tailscale0` 与 `${RPKG_LAN_BRIDGE:-br0}` 转发并使用兼容老内核 `iptables 1.4.13`（`-m state`）的 `ZTEPLUS_PLUG_TAILSCALE_*` 独立链；停止/卸载时幂等回收并安全还原。
+- **健康提示可逐条忽略**：老内核 / 老 `iptables` 上不影响使用的 Tailscale 提示可在面板单独忽略，随时恢复。按完整内容匹配，内容变化后会重新显示；插件运行错误始终显示。忽略操作不会重启 `tailscaled`。
 - **默认不抢占路由器 DNS**：`accept_dns` 默认关闭，避免覆写 `/etc/resolv.conf` 或与 ZTEPlus `:1054` DNS 冲突。
 - **闪存底线保护**：设置保存走 `settings.json`（`0600`）原子写入，并强制校验 `/Plugin` 可用空间 `≥ 2.5 MiB + max(64 KiB, 序列化大小 + 16 KiB)`；运行日志与 `tailscaled` 临时目录/socket 全部驻留内存 `tmpfs`（`RPKG_RUNTIME_DIR`），日志保留 16 KiB 内存环并自动脱敏 `tskey-*`。
 - **接入宿主通知中心（ZTEPlus `v2.0.2+`）**：自动识别宿主注入的 `RPKG_NOTIFY_URL` / `RPKG_NOTIFY_TOKEN` 本机通知通道，无需重复填写推送凭据。在节点登录态过期需要重新授权、后台隧道意外离线或离线后恢复上线时自动推送通知；用户手动暂停/启动不产生多余提醒，运行在旧版宿主上自动静默降级。

@@ -40,6 +40,26 @@
   transition: opacity .15s ease;
 }
 
+.ts-health-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.ts-health-row + .ts-health-row {
+  margin-top: 8px;
+}
+
+.ts-health-msg {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.ts-health-row .btn {
+  flex-shrink: 0;
+}
+
 .ts-qr-panel {
   display: grid;
   grid-template-columns: 184px minmax(0, 1fr);

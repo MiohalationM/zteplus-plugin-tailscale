@@ -7,6 +7,7 @@
     formInitialized: false,
     forceShowLogin: false,
     pollTimer: 0,
+    healthKey: '',
     busy: false
   };
 
@@ -155,21 +156,7 @@
       logoutBtn.hidden = true;
     }
 
-    // Health / error notice.
-    var healthMsgs = [];
-    if (data.last_error) healthMsgs.push(data.last_error);
-    if (Array.isArray(data.health)) {
-      for (var h = 0; h < data.health.length; h++) {
-        if (data.health[h]) healthMsgs.push(data.health[h]);
-      }
-    }
-    var healthBox = el('health-box');
-    if (healthMsgs.length) {
-      healthBox.textContent = healthMsgs.join('；');
-      healthBox.hidden = false;
-    } else {
-      healthBox.hidden = true;
-    }
+    renderHealth(data);
 
     // Login / QR card.
     var isLoggedOut = data.state === 'NeedsLogin' || data.state === 'NoState' || !!data.auth_url;
@@ -231,6 +218,51 @@
     renderPeers(peers);
     schedulePoll(data.state);
     syncHeight();
+  }
+
+  function healthRow(msg, ignored) {
+    var row = make('div', 'ts-health-row');
+    row.appendChild(make('span', 'ts-health-msg', msg));
+    if (ignored === null) return row;
+    var btn = make('button', 'btn ghost', ignored ? '恢复' : '忽略');
+    btn.type = 'button';
+    btn.addEventListener('click', function () {
+      btn.disabled = true;
+      apiRequest('api/health/ignored', jsonOpts('PUT', { message: msg, ignored: !ignored })).then(function (data) {
+        renderStatus(data);
+        showNotice(ignored ? '已恢复显示该提示' : '已忽略该提示，内容变化后会重新显示', 'blue');
+      }).catch(function (err) {
+        btn.disabled = false;
+        showNotice('操作失败：' + (err && err.message ? err.message : String(err)), 'red');
+      });
+    });
+    row.appendChild(btn);
+    return row;
+  }
+
+  function renderHealth(data) {
+    var health = (Array.isArray(data.health) ? data.health : []).filter(Boolean);
+    var ignored = Array.isArray(data.health_ignored) ? data.health_ignored : [];
+    // Skip unchanged polls so buttons keep focus.
+    var key = JSON.stringify([data.last_error || '', health, ignored]);
+    if (key === state.healthKey) return;
+    state.healthKey = key;
+
+    var box = el('health-box');
+    var list = el('health-ignored-list');
+    box.textContent = '';
+    list.textContent = '';
+    // Plugin runtime errors can never be dismissed.
+    if (data.last_error) box.appendChild(healthRow(data.last_error, null));
+    var ignoredCount = 0;
+    for (var i = 0; i < health.length; i++) {
+      var isIgnored = ignored.indexOf(health[i]) >= 0;
+      if (isIgnored) ignoredCount++;
+      (isIgnored ? list : box).appendChild(healthRow(health[i], isIgnored));
+    }
+    box.hidden = !box.firstChild;
+    el('health-ignored').hidden = !ignoredCount;
+    el('health-ignored-title').textContent = '已忽略 ' + ignoredCount + ' 条提示';
   }
 
   function populateForm(settings, lanCIDR) {
@@ -492,6 +524,7 @@
       syncHeight();
     });
     el('advanced-login').addEventListener('toggle', syncHeight);
+    el('health-ignored').addEventListener('toggle', syncHeight);
     document.addEventListener('visibilitychange', function () {
       if (document.hidden) {
         if (state.pollTimer) {

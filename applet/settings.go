@@ -1,6 +1,8 @@
 package applet
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -22,6 +25,8 @@ const (
 	minFlashFreeBytes = 2621440 // 2.5 MiB hard floor for ZTE /Plugin
 	flashSafetyMargin = 65536   // +64 KiB atomic-write safety cushion
 	maxExtraRoutes    = 32
+	maxIgnoredHealth  = 32
+	maxHealthMessage  = 8 << 10
 )
 
 var (
@@ -41,6 +46,8 @@ type Settings struct {
 	ControlURL        string   `json:"control_url"`
 	Port              int      `json:"port"`
 	TUNMode           string   `json:"tun_mode"` // auto | kernel | userspace
+	// IgnoredHealth holds fingerprints of dismissed health messages. Only SetHealthIgnored changes it.
+	IgnoredHealth []string `json:"ignored_health,omitempty"`
 }
 
 func defaultFreeSpace(dir string) (uint64, error) {
@@ -285,6 +292,7 @@ func (s *SettingsStore) load() error {
 	if err != nil {
 		return fmt.Errorf("settings.json 配置无效：%w", err)
 	}
+	norm.IgnoredHealth = cleanIgnoredHealth(norm.IgnoredHealth)
 	// A full installation may have persisted userspace before switching to slim.
 	if !userspaceSupported() && norm.TUNMode == "userspace" {
 		norm.TUNMode = "auto"
@@ -298,6 +306,7 @@ func (s *SettingsStore) Get() Settings {
 	defer s.mu.RUnlock()
 	cp := s.settings
 	cp.AdvertiseRoutes = append([]string{}, s.settings.AdvertiseRoutes...)
+	cp.IgnoredHealth = slices.Clone(s.settings.IgnoredHealth)
 	return cp
 }
 
@@ -315,12 +324,15 @@ func (s *SettingsStore) Save(in Settings) (Settings, error) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	// Saving other settings must never drop or inject dismissed hints.
+	norm.IgnoredHealth = slices.Clone(s.settings.IgnoredHealth)
 	if err := s.writeLocked(norm); err != nil {
 		return Settings{}, err
 	}
 	s.settings = norm
 	cp := norm
 	cp.AdvertiseRoutes = append([]string{}, norm.AdvertiseRoutes...)
+	cp.IgnoredHealth = slices.Clone(norm.IgnoredHealth)
 	return cp, nil
 }
 
@@ -328,6 +340,50 @@ func (s *SettingsStore) SetControlURL(controlURL string) (Settings, error) {
 	cur := s.Get()
 	cur.ControlURL = controlURL
 	return s.Save(cur)
+}
+
+// healthFingerprint identifies a health message by its exact text, so a changed message shows up again.
+func healthFingerprint(msg string) string {
+	sum := sha256.Sum256([]byte(msg))
+	return hex.EncodeToString(sum[:16])
+}
+
+// cleanIgnoredHealth drops malformed or duplicate fingerprints and keeps the most recent ones.
+func cleanIgnoredHealth(in []string) []string {
+	var out []string
+	for _, fp := range in {
+		if raw, err := hex.DecodeString(fp); err != nil || len(raw) != 16 || slices.Contains(out, fp) {
+			continue
+		}
+		out = append(out, fp)
+	}
+	if len(out) > maxIgnoredHealth {
+		out = out[len(out)-maxIgnoredHealth:]
+	}
+	return out
+}
+
+// SetHealthIgnored dismisses or restores one health message without touching tailscaled.
+func (s *SettingsStore) SetHealthIgnored(msg string, ignored bool) error {
+	if strings.TrimSpace(msg) == "" || len(msg) > maxHealthMessage {
+		return errors.New("提示内容为空或过长")
+	}
+	fp := healthFingerprint(msg)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if slices.Contains(s.settings.IgnoredHealth, fp) == ignored {
+		return nil // Already in the requested state: avoid a needless flash write.
+	}
+	next := s.settings
+	next.IgnoredHealth = slices.DeleteFunc(slices.Clone(s.settings.IgnoredHealth), func(v string) bool { return v == fp })
+	if ignored {
+		next.IgnoredHealth = cleanIgnoredHealth(append(next.IgnoredHealth, fp))
+	}
+	if err := s.writeLocked(next); err != nil {
+		return err
+	}
+	s.settings = next
+	return nil
 }
 
 func (s *SettingsStore) writeLocked(cfg Settings) error {
