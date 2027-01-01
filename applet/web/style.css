@@ -50,9 +50,20 @@
   margin-top: 8px;
 }
 
-.ts-health-msg {
+.ts-health-text {
   flex: 1;
   min-width: 0;
+}
+
+.ts-health-msg {
+  overflow-wrap: anywhere;
+}
+
+.ts-health-note {
+  margin-top: 3px;
+  font-size: 12px;
+  line-height: 1.45;
+  opacity: .85;
   overflow-wrap: anywhere;
 }
 

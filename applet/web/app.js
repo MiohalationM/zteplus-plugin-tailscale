@@ -220,9 +220,26 @@
     syncHeight();
   }
 
+  function knownHealthNote(msg) {
+    var lower = String(msg || '').toLowerCase();
+    if (lower.indexOf('ip forwarding is disabled') >= 0) {
+      return '说明：插件已按接口开启转发以保护原厂 FFE 加速，无需 SSH 开启全局 ip_forward；确认连通后可点右侧忽略。';
+    }
+    if (lower.indexOf('conntrack') >= 0 && (lower.indexOf('connmark') >= 0 || lower.indexOf("couldn't find match") >= 0)) {
+      return '说明：中兴原厂旧版 iptables（1.4.x）正常提示，不影响核心组网与子网路由；可点右侧忽略。';
+    }
+    return '';
+  }
+
   function healthRow(msg, ignored) {
     var row = make('div', 'ts-health-row');
-    row.appendChild(make('span', 'ts-health-msg', msg));
+    var textWrap = make('div', 'ts-health-text');
+    textWrap.appendChild(make('div', 'ts-health-msg', msg));
+    if (ignored !== null) {
+      var note = knownHealthNote(msg);
+      if (note) textWrap.appendChild(make('div', 'ts-health-note', note));
+    }
+    row.appendChild(textWrap);
     if (ignored === null) return row;
     var btn = make('button', 'btn ghost', ignored ? '恢复' : '忽略');
     btn.type = 'button';

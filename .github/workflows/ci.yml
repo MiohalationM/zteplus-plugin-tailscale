@@ -26,6 +26,6 @@ jobs:
             if [ -f "$s" ]; then sh -n "$s"; fi
           done
           bash -n pack.sh verify.sh
-          for js in cmd/*/web/*.js *.test.js; do
+          for js in applet/web/*.js cmd/*/web/*.js *.test.js; do
             if [ -f "$js" ]; then node --check "$js"; fi
           done
