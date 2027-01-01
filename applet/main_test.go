@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"net"
 	"net/http"
@@ -1035,5 +1036,112 @@ func TestBuildTailscaledEnvLimitsAndCA(t *testing.T) {
 	}
 	if gotCA != "/custom/ca.crt" {
 		t.Fatalf("host SSL_CERT_FILE = %q, want /custom/ca.crt", gotCA)
+	}
+}
+
+func TestHealthIgnoreRoundTrip(t *testing.T) {
+	const noisy = "Subnet routing is enabled, but IP forwarding is disabled."
+	const other = "Some other problem"
+	sockPath := filepath.Join(t.TempDir(), "ts.sock")
+	ln, err := net.Listen("unix", sockPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	health := []string{noisy, other}
+	prefsCalls := 0
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /localapi/v0/status", func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"BackendState": "Running", "Health": health})
+	})
+	mux.HandleFunc("/localapi/v0/prefs", func(w http.ResponseWriter, _ *http.Request) {
+		prefsCalls++
+		_, _ = w.Write([]byte("{}"))
+	})
+	hs := &http.Server{Handler: mux}
+	go func() { _ = hs.Serve(ln) }()
+	defer hs.Close()
+
+	dir := t.TempDir()
+	store, err := newSettingsStore(dir, "192.168.5.1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := newLocalAPIClient(sockPath)
+	defer client.Close()
+	srv := newAppServer(store, client, nil, nil)
+	call := func(method, path, body string, wantCode int) StatusResponse {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		srv.ServeHTTP(rec, httptest.NewRequest(method, path, strings.NewReader(body)))
+		if rec.Code != wantCode {
+			t.Fatalf("%s %s = %d, want %d: %s", method, path, rec.Code, wantCode, rec.Body.String())
+		}
+		var out StatusResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	const path = "/api/health/ignored"
+	ignore := `{"message":"` + noisy + `","ignored":true}`
+
+	// Invalid requests and low flash must not change anything.
+	call(http.MethodPut, path, `{"message":" ","ignored":true}`, http.StatusBadRequest)
+	call(http.MethodPut, path, `{"message":"`+noisy+`"}`, http.StatusBadRequest)
+	store.freeSpaceFn = func(string) (uint64, error) { return minFlashFreeBytes, nil }
+	call(http.MethodPut, path, ignore, http.StatusInsufficientStorage)
+	if got := call(http.MethodGet, "/api/status", "", http.StatusOK); len(got.HealthIgnored) != 0 {
+		t.Fatalf("failed requests ignored %v", got.HealthIgnored)
+	}
+	store.freeSpaceFn = func(string) (uint64, error) { return 1 << 30, nil }
+
+	// Health stays complete; only the dismissed message is reported as ignored.
+	got := call(http.MethodPut, path, ignore, http.StatusOK)
+	if len(got.Health) != 2 || len(got.HealthIgnored) != 1 || got.HealthIgnored[0] != noisy {
+		t.Fatalf("after ignore: health=%v ignored=%v", got.Health, got.HealthIgnored)
+	}
+	if prefsCalls != 0 {
+		t.Fatalf("ignoring a hint pushed prefs to tailscaled %d times", prefsCalls)
+	}
+
+	// Saving other settings, even with a forged list, keeps the dismissed hint; so does a restart.
+	call(http.MethodPut, "/api/settings", `{"hostname":"home","ignored_health":[]}`, http.StatusOK)
+	reloaded, err := newSettingsStore(dir, "192.168.5.1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s := reloaded.Get(); s.Hostname != "home" || len(s.IgnoredHealth) != 1 || s.IgnoredHealth[0] != healthFingerprint(noisy) {
+		t.Fatalf("reloaded settings = %+v", s)
+	}
+
+	// Changed text is a new message and shows up again.
+	health = []string{noisy + " More."}
+	if got := call(http.MethodGet, "/api/status", "", http.StatusOK); len(got.HealthIgnored) != 0 {
+		t.Fatalf("changed message still ignored: %v", got.HealthIgnored)
+	}
+
+	health = []string{noisy}
+	if got := call(http.MethodPut, path, `{"message":"`+noisy+`","ignored":false}`, http.StatusOK); len(got.HealthIgnored) != 0 {
+		t.Fatalf("after restore: %v", got.HealthIgnored)
+	}
+}
+
+func TestIgnoredHealthIsBounded(t *testing.T) {
+	store, err := newSettingsStore(t.TempDir(), "192.168.5.1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	store.freeSpaceFn = func(string) (uint64, error) { return 1 << 30, nil }
+	for i := 0; i <= maxIgnoredHealth; i++ {
+		if err := store.SetHealthIgnored(fmt.Sprintf("hint %d", i), true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := store.Get().IgnoredHealth
+	if len(got) != maxIgnoredHealth || got[0] != healthFingerprint("hint 1") {
+		t.Fatalf("len=%d, oldest entry not evicted", len(got))
+	}
+	if out := cleanIgnoredHealth([]string{"junk", got[0], got[0]}); len(out) != 1 {
+		t.Fatalf("cleanIgnoredHealth = %v", out)
 	}
 }

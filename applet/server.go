@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 )
@@ -34,6 +35,7 @@ type StatusResponse struct {
 	Self               SelfView   `json:"self"`
 	Peers              []PeerView `json:"peers"`
 	Health             []string   `json:"health"`
+	HealthIgnored      []string   `json:"health_ignored"` // Subset of Health dismissed by the user.
 	LANCIDR            string     `json:"lan_cidr"`
 	EffectiveRoutes    []string   `json:"effective_routes"`
 	Settings           Settings   `json:"settings"`
@@ -44,6 +46,11 @@ type StatusResponse struct {
 type LoginRequest struct {
 	AuthKey    string  `json:"auth_key"`
 	ControlURL *string `json:"control_url"`
+}
+
+type HealthIgnoreRequest struct {
+	Message string `json:"message"`
+	Ignored *bool  `json:"ignored"`
 }
 
 type LoginResponse struct {
@@ -90,6 +97,7 @@ func (s *appServer) routes() {
 	s.mux.HandleFunc("POST /api/down", s.handleDown)
 	s.mux.HandleFunc("POST /api/logout", s.handleLogout)
 	s.mux.HandleFunc("PUT /api/settings", s.handleSettings)
+	s.mux.HandleFunc("PUT /api/health/ignored", s.handleHealthIgnored)
 	s.mux.HandleFunc("GET /api/logs", s.handleLogs)
 
 	s.mux.HandleFunc("GET /", s.handleStatic("index.html", "text/html; charset=utf-8"))
@@ -157,6 +165,7 @@ func (s *appServer) buildStatus(ctx context.Context) StatusResponse {
 		BackendState:       "Unavailable",
 		Peers:              []PeerView{},
 		Health:             []string{},
+		HealthIgnored:      []string{},
 		Self:               SelfView{IPs: []string{}},
 		LANCIDR:            lanCIDR,
 		EffectiveRoutes:    effectiveAdvertiseRoutes(cfg, lanCIDR),
@@ -200,7 +209,11 @@ func (s *appServer) buildStatus(ctx context.Context) StatusResponse {
 	resp.Peers = normalizePeers(raw.Peer)
 	if raw.Health != nil {
 		for _, h := range raw.Health {
-			resp.Health = append(resp.Health, redactSecrets(h))
+			msg := redactSecrets(h)
+			resp.Health = append(resp.Health, msg)
+			if slices.Contains(cfg.IgnoredHealth, healthFingerprint(msg)) {
+				resp.HealthIgnored = append(resp.HealthIgnored, msg)
+			}
 		}
 	}
 	if raw.CurrentTailnet != nil {
@@ -420,6 +433,28 @@ func (s *appServer) handleSettings(w http.ResponseWriter, r *http.Request) {
 		"pushed":           pushed,
 		"push_error":       pushErr,
 	})
+}
+
+// handleHealthIgnored only changes what the panel shows; unlike handleSettings it never restarts tailscaled.
+func (s *appServer) handleHealthIgnored(w http.ResponseWriter, r *http.Request) {
+	var req HealthIgnoreRequest
+	if err := readJSONBody(w, r, &req); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if req.Ignored == nil {
+		writeErr(w, http.StatusBadRequest, "缺少 ignored 字段")
+		return
+	}
+	if err := s.store.SetHealthIgnored(req.Message, *req.Ignored); err != nil {
+		status := http.StatusBadRequest
+		if errors.Is(err, errLowStorage) {
+			status = http.StatusInsufficientStorage
+		}
+		writeErr(w, status, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, s.buildStatus(r.Context()))
 }
 
 func (s *appServer) handleLogs(w http.ResponseWriter, _ *http.Request) {
